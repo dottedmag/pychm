@@ -112,19 +112,16 @@ def test_index2():
     index = collection.GetIndex()
     assert len(index) == 464
 
-def test_encoding():
-    '''Verify the encoding matches the component files' encoding.'''
-    collection = sut.CHMCollection()
-    assert collection.LoadFiles(PATH1, PATH2) == 1
-    encoding = collection.files[0].encoding or collection.files[1].encoding
-    assert collection.GetEncoding() == encoding
-
 def test_lcid():
-    '''Verify the LCID matches the component files' encoding.'''
+    '''Use the last component with a recognized locale.'''
     collection = sut.CHMCollection()
     assert collection.LoadFiles(PATH1, PATH2) == 1
-    lcid = collection.files[0].GetLCID() or collection.files[1].GetLCID()
-    assert collection.GetLCID() == lcid
+    collection.files[0].lcid = 0x0414
+    collection.files[1].lcid = 0xffff
+    assert collection.GetLCID() == (b'iso8859_1', b'Norwegian_Bokmal', b'Western Europe & US')
+
+    collection.files[1].lcid = 0x042a
+    assert collection.GetLCID() == (None, b'Vietnamese', b'Vietnamese')
 
 def test_single1():
     '''Verify the TOC/Index aren't incorrectly reported for a single file.'''
@@ -154,3 +151,14 @@ def test_open_failure():
     collection = sut.CHMCollection()
     assert collection.LoadFiles(PATH1, 'nonexistent.chm', PATH2) == 0
     assert collection.files == []
+    assert collection.file is None
+
+
+def test_search_uses_index_from_companion():
+    collection = sut.CHMCollection()
+    assert collection.LoadFiles(PATH1, PATH2) == 1
+    try:
+        assert collection.IsSearchable()
+        assert collection.Search(b'hello') == (1, {b'Untitled': b'Untitled1.htm'})
+    finally:
+        collection.CloseFiles()

@@ -14,7 +14,7 @@
 # General Public License for more details.
 #
 # You should have received a copy of the GNU General Public
-# License along with this program; see the file COPYING.  If not,
+# License along with this program; see the file licenses/COPYING.md.  If not,
 # write to the Free Software Foundation, Inc., 59 Temple Place - Suite 330,
 # Boston, MA 02111-1307, USA
 
@@ -28,13 +28,12 @@
 
 '''
 
-from . import chmlib
-from . import extra
-import array
+import os
 import posixpath
-import sys
-import typing
 
+from . import _chmlib, chmlib, extra
+
+# Legacy codec names returned by GetEncoding.
 charset_table = {
     0: b'iso8859_1',  # ANSI_CHARSET
     238: b'iso8859_2',  # EASTEUROPE_CHARSET
@@ -57,6 +56,7 @@ charset_table = {
     77: None,  # MAC_CHARSET
 }
 
+# Legacy display names and codec labels returned by GetLCID.
 locale_table = {
     0x0436: (b'iso8859_1', b'Afrikaans', b'Western Europe & US'),
     0x041c: (b'iso8859_2', b'Albanian', b'Central Europe'),
@@ -187,20 +187,101 @@ locale_table = {
 }
 
 
-class CHMFile:
-    "A class to manage access to CHM files."
-    filename = b''
-    file = None
-    title = b''
-    home = b'/'
-    index = None
-    topics = None
-    encoding = None
-    lcid = None
-    binaryindex = None
-
+class _Archive:
     def __init__(self):
-        self.searchable = 0
+        self.file = None
+        self._reset_archive_info()
+
+    def _reset_archive_info(self):
+        self.title = b''
+        self.home = b'/'
+        self.index = None
+        self.topics = None
+        self.encoding = None
+        self._charset = None
+        self.lcid = None
+        self.locale_name = None
+        self.binaryindex = None
+        self.searchable = False
+        self._has_window = False
+
+    def _close_archive(self):
+        chmlib.chm_close(self.file)
+        self.file = None
+        self._reset_archive_info()
+
+    def GetArchiveInfo(self):
+        """Refresh archive metadata and return 1 on success, or 0 on failure."""
+        self._reset_archive_info()
+        if self.file is None:
+            return 0
+        self.searchable = extra.is_searchable(self.file)
+        try:
+            info = self.file.metadata()
+        except OSError:
+            return 0
+
+        self.title = info.title or b''
+        self.home = info.home or b'/'
+        self.index = info.index
+        self.topics = info.topics
+        self.encoding = info.default_font
+        self._charset = info.charset
+        self.lcid = info.lcid
+        self.locale_name = info.locale_name
+        self._has_window = info.has_window
+        return 1
+
+    def GetWindowsInfo(self):
+        """Refresh window defaults. Return -1 if they are unavailable."""
+        if not self.GetArchiveInfo() or not self._has_window:
+            return -1
+
+    def _read_sitemap(self, path):
+        if not path or self.file is None:
+            return None
+        result, info = chmlib.chm_resolve_object(self.file, path)
+        if result == chmlib.CHM_RESOLVE_SUCCESS:
+            _, contents = chmlib.chm_retrieve_object(self.file, info, 0, info.length)
+            return contents
+        return None
+
+    def GetTopicsTree(self):
+        """Return the contents of the archive's HTML table of contents."""
+        return self._read_sitemap(self.topics)
+
+    def GetIndex(self):
+        """Return the contents of the archive's HTML keyword index."""
+        return self._read_sitemap(self.index)
+
+    def Search(self, text, wholewords=0, titleonly=0):
+        """Search indexed words and return a match flag and a title-to-URL dictionary.
+
+        Set wholewords for an exact match and titleonly to search titles.
+        Return False if the archive has no usable search index.
+        """
+        if text and self.file:
+            return extra.search(self.file, text, wholewords, titleonly)
+        return None
+
+    def IsSearchable(self):
+        """Return whether the archive has a usable full-text index."""
+        return self.searchable
+
+    def GetEncoding(self):
+        """Return the legacy codec name for the default font's charset."""
+        return charset_table.get(self._charset)
+
+    def GetLCID(self):
+        """Return the legacy codec, language label, and region for the LCID."""
+        if self.lcid is not None:
+            return locale_table.get(self.lcid & 0xffff)
+        return None
+
+
+class CHMFile(_Archive):
+    """A class to manage access to CHM files."""
+    filename = b''
 
     def LoadCHM(self, archiveName):
         '''Loads a CHM archive.
@@ -208,11 +289,11 @@ class CHMFile:
         such as the index file name and the topics file. It returns 1 on
         success, and 0 if it fails.
         '''
-        if self.filename != b'':
+        if self.file is not None:
             self.CloseCHM()
 
         if isinstance(archiveName, str):
-            archiveName = archiveName.encode(sys.getfilesystemencoding())
+            archiveName = os.fsencode(archiveName)
 
         self.file = chmlib.chm_open(archiveName)
         if self.file is None:
@@ -224,136 +305,9 @@ class CHMFile:
         return 1
 
     def CloseCHM(self):
-        '''Closes the CHM archive.
-        This function will close the CHM file, if it is open. All variables
-        are also reset.
-        '''
-        if self.filename != b'':
-            chmlib.chm_close(self.file)
-            self.file = None
-            self.filename = b''
-            self.title = b''
-            self.home = b'/'
-            self.index = None
-            self.topics = None
-            self.encoding = None
-
-    def GetArchiveInfo(self):
-        '''Obtains information on CHM archive.
-        This function checks the /#SYSTEM file inside the CHM archive to
-        obtain the index, home page, topics, encoding and title. It is called
-        from LoadCHM.
-        '''
-
-        self.searchable = extra.is_searchable(self.file)
-        self.lcid = None
-
-        result, ui = chmlib.chm_resolve_object(self.file, b'/#SYSTEM')
-        if (result != chmlib.CHM_RESOLVE_SUCCESS):
-            return 0
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 4, ui.length)
-        if (size == 0):
-            return 0
-
-        buff = array.array('B', text)
-
-        index = 0
-        while (index < size):
-            cursor = buff[index] + (buff[index+1] * 256)
-
-            if (cursor == 0):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.topics = b'/' + text[index:index+cursor-1]
-            elif (cursor == 1):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.index = b'/' + text[index:index+cursor-1]
-            elif (cursor == 2):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.home = b'/' + text[index:index+cursor-1]
-            elif (cursor == 3):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.title = text[index:index+cursor-1]
-            elif (cursor == 4):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.lcid = buff[index] + (buff[index+1] * 256)
-            elif (cursor == 6):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                tmp = text[index:index+cursor-1]
-                if not self.topics:
-                    tmp1 = b'/' + tmp + b'.hhc'
-                    tmp2 = b'/' + tmp + b'.hhk'
-                    res1, ui1 = chmlib.chm_resolve_object(self.file, tmp1)
-                    res2, ui2 = chmlib.chm_resolve_object(self.file, tmp2)
-                    if not self.topics and res1 == chmlib.CHM_RESOLVE_SUCCESS:
-                        self.topics = b'/' + tmp + b'.hhc'
-                    if not self.index and res2 == chmlib.CHM_RESOLVE_SUCCESS:
-                        self.index = b'/' + tmp + b'.hhk'
-            elif (cursor == 16):
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-                self.encoding = text[index:index+cursor-1]
-            else:
-                index += 2
-                cursor = buff[index] + (buff[index+1] * 256)
-                index += 2
-            index += cursor
-
-        self.GetWindowsInfo()
-
-        if not self.lcid:
-            self.lcid = extra.get_lcid(self.file)
-
-        return 1
-
-    def GetTopicsTree(self):
-        '''Reads and returns the topics tree.
-        This auxiliary function reads and returns the topics tree file
-        contents for the CHM archive.
-        '''
-        if self.topics is None:
-            return None
-
-        if self.topics:
-            res, ui = chmlib.chm_resolve_object(self.file, self.topics)
-            if (res != chmlib.CHM_RESOLVE_SUCCESS):
-                return None
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 0, ui.length)
-        if (size == 0):
-            return None
-        return text
-
-    def GetIndex(self):
-        '''Reads and returns the index tree.
-        This auxiliary function reads and returns the index tree file
-        contents for the CHM archive.
-        '''
-        if self.index is None:
-            return None
-
-        if self.index:
-            res, ui = chmlib.chm_resolve_object(self.file, self.index)
-            if (res != chmlib.CHM_RESOLVE_SUCCESS):
-                return None
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 0, ui.length)
-        if (size == 0):
-            return None
-        return text
+        """Close the CHM archive and clear its metadata."""
+        self._close_archive()
+        self.filename = b''
 
     def ResolveObject(self, document):
         '''Tries to locate a document in the archive.
@@ -397,281 +351,60 @@ class CHMFile:
         else:
             return (0, b'')
 
-    def Search(self, text, wholewords=0, titleonly=0):
-        '''Performs full-text search on the archive.
-        The first parameter is the word to look for, the second
-        indicates if the search should be for whole words only, and
-        the third parameter indicates if the search should be
-        restricted to page titles.
-        This method will return a tuple, the first item
-        indicating if the search results were partial, and the second
-        item being a dictionary containing the results.'''
-        if text and text != b'' and self.file:
-            return extra.search(self.file, text, wholewords,
-                                titleonly)
-        else:
-            return None
 
-    def IsSearchable(self):
-        '''Indicates if the full-text search is available for this
-        archive - this flag is updated when GetArchiveInfo is called'''
-        return self.searchable
+class CHMCollection(_Archive):
+    """Access a CHM archive and its companion files as one archive."""
 
-    def GetEncoding(self):
-        '''Returns a string that can be used with the codecs python package
-        to encode or decode the files in the chm archive. If an error is
-        found, or if it is not possible to find the encoding, None is
-        returned.'''
-        if self.encoding:
-            vals = self.encoding.split(b',')
-            if len(vals) > 2:
-                try:
-                    return charset_table[int(vals[2])]
-                except KeyError:
-                    pass
-        return None
-
-    def GetLCID(self):
-        '''Returns the archive Locale ID'''
-        if self.lcid in locale_table:
-            return locale_table[self.lcid]
-        else:
-            return None
-
-    def GetDWORD(self, buff, idx=0):
-        '''Internal method.
-        Reads a double word (4 bytes) from a buffer.
-        '''
-        result = buff[idx] + (buff[idx+1] << 8) + (buff[idx+2] << 16) + \
-            (buff[idx+3] << 24)
-
-        if result == 0xFFFFFFFF:
-            result = 0
-
-        return result
-
-    def GetString(self, text, idx):
-        '''Internal method.
-        Retrieves a string from the #STRINGS buffer.
-        '''
-        next = text.find(b'\x00', idx)
-        chunk = text[idx:next]
-        return chunk
-
-    def GetWindowsInfo(self):
-        '''Gets information from the #WINDOWS file.
-        Checks the #WINDOWS file to see if it has any info that was
-        not found in #SYSTEM (topics, index or default page.
-        '''
-        result, ui = chmlib.chm_resolve_object(self.file, b'/#WINDOWS')
-        if (result != chmlib.CHM_RESOLVE_SUCCESS):
-            return -1
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 0, 8)
-        if (size < 8):
-            return -2
-
-        buff = array.array('B', text)
-        num_entries = self.GetDWORD(buff, 0)
-        entry_size = self.GetDWORD(buff, 4)
-
-        if num_entries < 1:
-            return -3
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 8, entry_size)
-        if (size < entry_size):
-            return -4
-
-        buff = array.array('B', text)
-        toc_index = self.GetDWORD(buff, 0x60)
-        idx_index = self.GetDWORD(buff, 0x64)
-        dft_index = self.GetDWORD(buff, 0x68)
-
-        result, ui = chmlib.chm_resolve_object(self.file, b'/#STRINGS')
-        if (result != chmlib.CHM_RESOLVE_SUCCESS):
-            return -5
-
-        size, text = chmlib.chm_retrieve_object(self.file, ui, 0, ui.length)
-        if (size == 0):
-            return -6
-
-        if (not self.topics):
-            self.topics = self.GetString(text, toc_index)
-            if not self.topics.startswith(b'/'):
-                self.topics = b'/' + self.topics
-
-        if (not self.index):
-            self.index = self.GetString(text, idx_index)
-            if not self.index.startswith(b'/'):
-                self.index = b'/' + self.index
-
-        if (dft_index != 0):
-            self.home = self.GetString(text, dft_index)
-            if not self.home.startswith(b'/'):
-                self.home = b'/' + self.home
-
-
-class CHMCollection:
-    '''A class to access a CHM archive split among several files.
-    A .CHM file may have one or more similarly named companion files,
-    ending in .CHI, .CHW, .CHQ, and .CHS, among others. Depending on
-    how the archive's objects are split among the files, it may be
-    necessary to load these companion files in order to successfully
-    certain data, such as the topics tree.
-    '''
-    files: typing.List[CHMFile] = []
-    title = b''
-    home = b'/'
-    index = None
-    topics = None
-    encoding = None
-    lcid = None
-    binaryindex = None
+    def __init__(self):
+        super().__init__()
+        self.files = []
 
     def LoadFiles(self, *archiveNames):
-        '''Load the files that together make a CHM archive.
-        This function will also call GetArchiveInfo on individual files
-        to obtain information such as the index file name and the topics
-        file. It returns 1 on success, and 0 if it fails. In the event
-        that this information is present but different in multiple
-        files, the last file specified for loading has priority.
-        '''
+        """Load a CHM and its companions. Later files take precedence."""
         self.CloseFiles()
+        names = [os.fsencode(name) for name in archiveNames]
+        self.file = _chmlib.chm_open_files(names)
+        if self.file is None:
+            return 0
 
-        for name in archiveNames:
-            file = CHMFile()
-            status = file.LoadCHM(name)
-            if status == 0:
+        # The legacy ResolveObject result includes the owning CHMFile.
+        for name in names:
+            component = CHMFile()
+            if not component.LoadCHM(name):
                 self.CloseFiles()
                 return 0
-
-            self.files.append(file)
+            self.files.append(component)
 
         self.GetArchiveInfo()
-
         return 1
 
     def CloseFiles(self):
-        '''Closes the CHM archive.
-        This function will close all component files. All variables are
-        also reset.
-        '''
-        for file in self.files:
-            file.CloseCHM()
+        """Close the archive and all component files."""
+        self._close_archive()
+        for component in self.files:
+            component.CloseCHM()
         self.files = []
-        self.title = b''
-        self.home = b'/'
-        self.index = None
-        self.topics = None
-        self.encoding = None
-        self.lcid = None
-        self.binaryindex = None
-
-    def GetArchiveInfo(self):
-        '''Obtains information on the CHM archive.
-        This function checks the /#SYSTEM file inside each component
-        file to obtain the index, home page, topics, encoding, and
-        title. It is called from LoadFiles.
-        '''
-        for file in self.files:
-            file.GetArchiveInfo()
-            if file.topics:
-                self.topics = file.topics
-            if file.index:
-                self.index = file.index
-            if file.home:
-                self.home = file.home
-            if file.title:
-                self.title = file.title
-            if file.lcid:
-                self.lcid = file.lcid
-            if file.encoding:
-                self.encoding = file.encoding
-
-    def GetTopicsTree(self):
-        '''Reads and returns the topics tree.
-        This function reads and returns the topics tree file contents
-        for the CHM archive, regardless if the topics tree location and
-        topics tree contents are spread across multiple files.
-        '''
-        if not self.topics:
-            return None
-
-        tree = None
-
-        for file in self.files:
-            res, ui = chmlib.chm_resolve_object(file.file, self.topics)
-            if res != chmlib.CHM_RESOLVE_SUCCESS:
-                continue
-            size, txt = chmlib.chm_retrieve_object(file.file, ui, 0, ui.length)
-            if size == 0:
-                continue
-            tree = txt
-
-        return tree
-
-    def GetIndex(self):
-        '''Reads and returns the index tree.
-        This function reads and returns the index tree file contents
-        for the CHM archive, regardless if the index tree location and
-        index tree contents are spread across multiple files.
-        '''
-        if not self.index:
-            return None
-
-        tree = None
-
-        for file in self.files:
-            res, ui = chmlib.chm_resolve_object(file.file, self.index)
-            if res != chmlib.CHM_RESOLVE_SUCCESS:
-                continue
-            size, txt = chmlib.chm_retrieve_object(file.file, ui, 0, ui.length)
-            if size == 0:
-                continue
-            tree = txt
-
-        return tree
 
     def ResolveObject(self, document):
-        '''Tried to locate a document in the archive.
-        This function tries to locate the document in the loaded files.
-        It returns a tuple where the first element is zero if the
-        function was successful, the second is the UnitInfo for that
-        document, and the third is the CHMFile the document can be
-        found in. The UnitInfo is used to retrieve the contents.
-        If the document exists in multiple files, the last file in
-        LoadFiles takes priority.
-        '''
-        obj = (1, None, None)
-
-        for file in self.files:
-            res, ui = file.ResolveObject(document)
-            if res == 0:
-                obj = (res, ui, file)
-
-        return obj
+        """Return the status, entry information, and owning component file."""
+        for component in reversed(self.files):
+            result, info = component.ResolveObject(document)
+            if result == chmlib.CHM_RESOLVE_SUCCESS:
+                return result, info, component
+        return chmlib.CHM_RESOLVE_FAILURE, None, None
 
     def GetEncoding(self):
-        '''Returns a string that can be used with the codecs python package
-        to encode or decode the files in the chm archive. If an error is
-        found, or if it is not possible to find the encoding, None is
-        returned.'''
-        name = None
+        """Return the last component's recognized codec name."""
+        for component in reversed(self.files):
+            encoding = component.GetEncoding()
+            if encoding is not None:
+                return encoding
+        return None
 
-        for file in self.files:
-            fileEncoding = file.GetEncoding()
-            if fileEncoding:
-                name = fileEncoding
-
-        return name
-    
     def GetLCID(self):
-        '''Returns the archive Locale ID'''
-        locale = None
-
-        for file in self.files:
-            fileLocale = file.GetLCID()
-            if fileLocale:
-                locale = fileLocale
-
-        return locale
+        """Return the last component's recognized locale tuple."""
+        for component in reversed(self.files):
+            locale = component.GetLCID()
+            if locale is not None:
+                return locale
+        return None

@@ -56,6 +56,24 @@ def test_enumerate_dir():
 
     assert ret == [b'/Documents/Table of Contents.hhc']
 
+def test_close_in_callback():
+    f = sut.CHMFile()
+    assert f.LoadCHM("tests/integration/example.chm") == 1
+    expected_handle = f.file
+    paths = []
+
+    def enumerator(handle, ui, context):
+        assert handle is expected_handle
+        paths.append(ui.path)
+        if ui.path == b'/':
+            f.CloseCHM()
+
+    assert sut_chmlib.chm_enumerate(
+        expected_handle, sut_chmlib.CHM_ENUMERATE_NORMAL, enumerator, None
+    ) == 1
+    assert f.file is None
+    assert paths[-1] == b'/page 2.html'
+
 def test_enumerate_return_fail():
     f = sut.CHMFile()
     f.LoadCHM("tests/integration/example.chm")

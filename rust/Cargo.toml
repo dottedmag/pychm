@@ -1,0 +1,16 @@
+[package]
+name = "pychm-native"
+version = "0.8.6"
+description = "PyCHM bindings to the chm-rs archive reader"
+edition = "2024"
+rust-version = "1.87"
+publish = false
+
+[lib]
+name = "_archive"
+path = "archive.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+chm-rs = "0.3.0"
+pyo3 = { version = "0.30.1", features = ["abi3-py39"] }

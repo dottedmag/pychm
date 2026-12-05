@@ -1,9 +1,11 @@
 *.pyc
 *.egg-info
 *.so
-MANIFEST
+*.pyd
 build/
 dist/
+target/
 .tox/
 .coverage
-tests/suite/
+__pycache__/
+/.pytest_cache/

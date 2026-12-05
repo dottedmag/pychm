@@ -11,7 +11,7 @@
 # General Public License for more details.
 #
 # You should have received a copy of the GNU General Public
-# License along with this program; see the file COPYING.  If not,
+# License along with this program; see the file licenses/COPYING.md.  If not,
 # write to the Free Software Foundation, Inc., 59 Temple Place - Suite 330,
 # Boston, MA 02111-1307, USA
 #
@@ -19,10 +19,7 @@
 '''
    chm - A package to manipulate CHM files
 
-   The chm package provides four modules: chm, chmlib, extra and
-   _chmlib. _chmlib and chmlib are very low level libraries generated
-   from  SWIG interface files, and are simple wrappers around the API
-   defined by the C library chmlib.
+   The chmlib module provides the low-level API.
    The extra module adds full-text search support.
    the chm module provides some higher level classes to simplify
    access to the CHM files information.
